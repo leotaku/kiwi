@@ -87,7 +87,7 @@ impl WikiScope {
         engine: &mut Engine,
         context: Tracked<Context>,
         label: Spanned<Label>,
-    ) -> HintedStrResult<Value> {
+    ) -> HintedStrResult<Content> {
         let mut queried = self.query(
             engine,
             context,
@@ -106,7 +106,7 @@ impl WikiScope {
                 "label `<{}>` occurs multiple times in the wiki",
                 label.v.resolve()
             )),
-            Some(ext_ref) => Ok(ext_ref.into_value()),
+            Some(ext_ref) => Ok(ext_ref),
         }
     }
 

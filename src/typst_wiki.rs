@@ -181,7 +181,7 @@ impl Output for WikiDocuments {
     }
 
     fn introspector(&self) -> &dyn Introspector {
-        self.introspector.as_ref() as &dyn Introspector
+        self.introspector.as_ref()
     }
 }
 

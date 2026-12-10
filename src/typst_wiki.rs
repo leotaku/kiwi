@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use typst::{
     World,
     diag::{At as _, SourceDiagnostic, SourceResult, StrResult, Warned},
-    ecow::{EcoString, EcoVec, eco_format},
+    ecow::{EcoString, EcoVec, eco_format, eco_vec},
     engine::Engine,
     foundations::{
         BundlePath, Bytes, Content, Label, NativeElement as _, Output, Packed, Repr as _, Selector,
@@ -15,11 +15,10 @@ use typst::{
         DocumentPosition, ElementIntrospector, ElementIntrospectorBuilder, Introspector, Location,
         Locator, SplitLocator, TagElem,
     },
-    model::{AssetElem, DocumentElem, LateLinkResolver, Numbering},
+    model::{AssetElem, DocumentElem, LateLinkResolver, Numbering, PagedFormat},
     routines::{Arenas, RealizationKind},
     syntax::{Spanned, VirtualPath},
 };
-use typst_html::HtmlDocument;
 use typst_utils::Protected;
 
 pub struct Wiki {
@@ -36,22 +35,21 @@ pub fn compile(world: &dyn World) -> Warned<SourceResult<Wiki>> {
         result.and_then(|wiki| {
             let mut entries = Vec::new();
             let mut all_errors = EcoVec::new();
+            let anchors: Vec<_> = wiki
+                .introspector
+                .anchors
+                .iter()
+                .map(|(loc, label)| (loc.clone(), label.clone()))
+                .collect();
 
             for (out_path, document) in wiki.documents {
                 let resolver = LateLinkResolver::new(
                     Some(&out_path),
                     wiki.introspector.as_ref() as &dyn Introspector,
                 );
-                match typst_html::html_in_bundle(
-                    document.v.root(),
-                    &Default::default(),
-                    resolver.track(),
-                ) {
-                    Ok(text) => {
-                        entries.push((
-                            out_path,
-                            Spanned::new(Bytes::from_string(text), document.span),
-                        ));
+                match export_document(&document, &anchors, &resolver) {
+                    Ok(content) => {
+                        entries.push((out_path, Spanned::new(content, document.span)));
                     }
                     Err(errors) => all_errors.extend(errors),
                 }
@@ -117,8 +115,70 @@ fn deduplicate_entries<T: std::cmp::PartialEq>(
     }
 }
 
+pub enum Document {
+    Paged(typst_layout::PagedDocument, PagedFormat),
+    Html(typst_html::HtmlDocument),
+}
+
+fn export_document(
+    document: &Spanned<Document>,
+    anchors: &[(Location, EcoString)],
+    link_resolver: &LateLinkResolver,
+) -> SourceResult<Bytes> {
+    match &document.v {
+        Document::Paged(paged_document, paged_format) => match paged_format {
+            PagedFormat::Pdf => {
+                return typst_pdf::pdf_in_bundle(
+                    &paged_document,
+                    &Default::default(),
+                    anchors,
+                    link_resolver.track(),
+                )
+                .map(Bytes::new);
+            }
+            PagedFormat::Png => {
+                return typst_render::render(&paged_document.pages()[0], &Default::default())
+                    .encode_png()
+                    .map(Bytes::new)
+                    .map_err(|err| {
+                        eco_vec![
+                            SourceDiagnostic::error(
+                                document.span,
+                                "document could not be rendered as a PNG image"
+                            )
+                            .with_hint(eco_format!("encoder returned: {err}"))
+                        ]
+                    });
+            }
+            PagedFormat::Svg => {
+                let anchors: Vec<_> = anchors
+                    .iter()
+                    .filter_map(|(loc, name)| {
+                        let point = paged_document.introspector().position(*loc)?.point;
+                        Some((point, name.clone()))
+                    })
+                    .collect();
+                return Ok(Bytes::from_string(typst_svg::svg_in_bundle(
+                    &paged_document.pages()[0],
+                    &Default::default(),
+                    &anchors,
+                    link_resolver.track(),
+                )));
+            }
+        },
+        Document::Html(html_document) => {
+            return typst_html::html_in_bundle(
+                html_document.root(),
+                &Default::default(),
+                link_resolver.track(),
+            )
+            .map(Bytes::from_string);
+        }
+    };
+}
+
 pub struct WikiDocuments {
-    pub documents: Vec<(VirtualPath, Spanned<typst_html::HtmlDocument>)>,
+    pub documents: Vec<(VirtualPath, Spanned<Document>)>,
     pub introspector: Arc<WikiIntrospector>,
 }
 
@@ -161,9 +221,16 @@ impl Output for WikiDocuments {
                     };
 
                 all_anchors.extend(anchors);
-                introspector.discover_elements(document.introspector().elements(), |_| {
-                    document_elem.location()
-                });
+                match &document {
+                    Document::Paged(document, _) => introspector
+                        .discover_elements(document.introspector().elements(), |_| {
+                            document_elem.location()
+                        }),
+                    Document::Html(document) => introspector
+                        .discover_elements(document.introspector().elements(), |_| {
+                            document_elem.location()
+                        }),
+                }
                 documents.push((
                     path.into_inner(),
                     Spanned::new(document, document_elem.span()),
@@ -190,7 +257,7 @@ fn compile_document(
     document_elem: &Packed<DocumentElem>,
     styles: StyleChain<'_>,
     locator: &mut SplitLocator,
-) -> SourceResult<(BundlePath, HtmlDocument, FxHashMap<Location, EcoString>)> {
+) -> SourceResult<(BundlePath, Document, FxHashMap<Location, EcoString>)> {
     let document_location = document_elem.location().unwrap_or_else(|| unreachable!());
 
     let format = document_elem
@@ -199,24 +266,48 @@ fn compile_document(
     let target = TargetElem::target.set(format.target()).wrap();
     let styles = styles.chain(&target);
 
-    with_focused_engine(engine, document_location, |engine| {
-        let mut document = typst_html::html_document_for_bundle(
-            engine,
-            &document_elem.body,
-            locator.next(&document_elem.span()),
-            styles,
-        )?;
+    match format {
+        typst::model::DocumentFormat::Paged(paged_format) => {
+            with_focused_engine(engine, document_location, |engine| {
+                let document = typst_layout::layout_document_for_bundle(
+                    engine,
+                    &document_elem.body,
+                    locator.next(&document_elem.span()),
+                    styles,
+                )?;
 
-        let targets = document
-            .introspector()
-            .query_labelled()
-            .into_iter()
-            .filter_map(|content| content.location())
-            .collect();
-        let anchors = typst_html::create_link_anchors(&mut document, &targets);
+                Ok((
+                    document_elem.path.clone(),
+                    Document::Paged(document, paged_format),
+                    Default::default(),
+                ))
+            })
+        }
+        typst::model::DocumentFormat::Html => {
+            with_focused_engine(engine, document_location, |engine| {
+                let mut document = typst_html::html_document_for_bundle(
+                    engine,
+                    &document_elem.body,
+                    locator.next(&document_elem.span()),
+                    styles,
+                )?;
 
-        Ok((document_elem.path.clone(), document, anchors))
-    })
+                let targets = document
+                    .introspector()
+                    .query_labelled()
+                    .into_iter()
+                    .filter_map(|content| content.location())
+                    .collect();
+                let anchors = typst_html::create_link_anchors(&mut document, &targets);
+
+                Ok((
+                    document_elem.path.clone(),
+                    Document::Html(document),
+                    anchors,
+                ))
+            })
+        }
+    }
 }
 
 fn with_focused_engine<F, O>(engine: &mut Engine, document_location: Location, mut f: F) -> O

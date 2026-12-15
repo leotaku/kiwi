@@ -12,12 +12,15 @@ use typst::{
         StyleChain, Target, TargetElem,
     },
     introspection::{
-        DocumentPosition, ElementIntrospector, ElementIntrospectorBuilder, Introspector, Location,
-        Locator, SplitLocator, TagElem,
+        DocumentPosition, ElementIntrospector, ElementIntrospectorBuilder, Introspect,
+        Introspector, Location, Locator, SplitLocator, TagElem,
     },
-    model::{AssetElem, DocumentElem, LateLinkResolver, Numbering, PagedFormat},
+    model::{
+        AnchorGenerator, AssetElem, DocumentElem, LateLinkResolver, LinkElem, Numbering,
+        PagedFormat,
+    },
     routines::{Arenas, RealizationKind},
-    syntax::{Spanned, VirtualPath},
+    syntax::{Span, Spanned, VirtualPath},
 };
 use typst_utils::Protected;
 
@@ -35,19 +38,13 @@ pub fn compile(world: &dyn World) -> Warned<SourceResult<Wiki>> {
         result.and_then(|wiki| {
             let mut entries = Vec::new();
             let mut all_errors = EcoVec::new();
-            let anchors: Vec<_> = wiki
-                .introspector
-                .anchors
-                .iter()
-                .map(|(loc, label)| (loc.clone(), label.clone()))
-                .collect();
 
             for (out_path, document) in wiki.documents {
                 let resolver = LateLinkResolver::new(
                     Some(&out_path),
                     wiki.introspector.as_ref() as &dyn Introspector,
                 );
-                match export_document(&document, &anchors, &resolver) {
+                match export_document(&document, &wiki.introspector.anchors, &resolver) {
                     Ok(content) => {
                         entries.push((out_path, Spanned::new(content, document.span)));
                     }
@@ -122,16 +119,23 @@ pub enum Document {
 
 fn export_document(
     document: &Spanned<Document>,
-    anchors: &[(Location, EcoString)],
+    anchors: &HashMap<Location, EcoString>,
     link_resolver: &LateLinkResolver,
 ) -> SourceResult<Bytes> {
     match &document.v {
         Document::Paged(paged_document, paged_format) => match paged_format {
             PagedFormat::Pdf => {
+                let anchors: Vec<_> = anchors
+                    .iter()
+                    .filter_map(|(location, label)| {
+                        let _ = paged_document.introspector().position(*location)?;
+                        Some((*location, label.clone()))
+                    })
+                    .collect();
                 return typst_pdf::pdf_in_bundle(
                     &paged_document,
                     &Default::default(),
-                    anchors,
+                    &anchors,
                     link_resolver.track(),
                 )
                 .map(Bytes::new);
@@ -153,9 +157,9 @@ fn export_document(
             PagedFormat::Svg => {
                 let anchors: Vec<_> = anchors
                     .iter()
-                    .filter_map(|(loc, name)| {
-                        let point = paged_document.introspector().position(*loc)?.point;
-                        Some((point, name.clone()))
+                    .filter_map(|(location, label)| {
+                        let point = paged_document.introspector().position(*location)?.point;
+                        Some((point, label.clone()))
                     })
                     .collect();
                 return Ok(Bytes::from_string(typst_svg::svg_in_bundle(
@@ -180,6 +184,26 @@ fn export_document(
 pub struct WikiDocuments {
     pub documents: Vec<(VirtualPath, Spanned<Document>)>,
     pub introspector: Arc<WikiIntrospector>,
+}
+
+#[derive(Debug, PartialEq, Hash)]
+struct TargetsIntrospection;
+
+impl Introspect for TargetsIntrospection {
+    type Output = Vec<Location>;
+
+    fn introspect(
+        &self,
+        _: &mut Engine,
+        introspector: Tracked<dyn Introspector + '_>,
+    ) -> Self::Output {
+        let introspector = TrackedIntrospector(introspector);
+        LinkElem::find_destinations(&introspector).collect()
+    }
+
+    fn diagnose(&self, _: &typst::introspection::History<Self::Output>) -> SourceDiagnostic {
+        SourceDiagnostic::warning(Span::detached(), "link targets did not stabilize")
+    }
 }
 
 impl Output for WikiDocuments {
@@ -265,6 +289,7 @@ fn compile_document(
         .at(document_elem.span())?;
     let target = TargetElem::target.set(format.target()).wrap();
     let styles = styles.chain(&target);
+    let targets = engine.introspect(TargetsIntrospection);
 
     match format {
         typst::model::DocumentFormat::Paged(paged_format) => {
@@ -275,11 +300,12 @@ fn compile_document(
                     locator.next(&document_elem.span()),
                     styles,
                 )?;
+                let anchors = create_paged_link_anchors(&document, &targets);
 
                 Ok((
                     document_elem.path.clone(),
                     Document::Paged(document, paged_format),
-                    Default::default(),
+                    anchors,
                 ))
             })
         }
@@ -291,14 +317,15 @@ fn compile_document(
                     locator.next(&document_elem.span()),
                     styles,
                 )?;
-
-                let targets = document
+                let labelled_and_targets = document
                     .introspector()
                     .query_labelled()
                     .into_iter()
                     .filter_map(|content| content.location())
+                    .chain(targets)
                     .collect();
-                let anchors = typst_html::create_link_anchors(&mut document, &targets);
+                let anchors = typst_html::create_link_anchors(&mut document, &labelled_and_targets);
+                document.introspector_mut().set_anchors(anchors.clone());
 
                 Ok((
                     document_elem.path.clone(),
@@ -310,9 +337,29 @@ fn compile_document(
     }
 }
 
-fn with_focused_engine<F, O>(engine: &mut Engine, document_location: Location, mut f: F) -> O
+fn create_paged_link_anchors(
+    document: &typst_layout::PagedDocument,
+    targets: &[Location],
+) -> FxHashMap<Location, EcoString> {
+    let mut anchor_generator = AnchorGenerator::new(document.introspector().as_ref());
+    let anchors = targets
+        .into_iter()
+        .filter_map(|location| {
+            document
+                .introspector()
+                .elements()
+                .get_by_loc(&location)
+                .map(|content| (*location, content))
+        })
+        .map(|(location, content)| (location, anchor_generator.identify(content.label())))
+        .collect();
+
+    anchors
+}
+
+fn with_focused_engine<F, O>(engine: &mut Engine, document_location: Location, f: F) -> O
 where
-    F: FnMut(&mut Engine) -> O,
+    F: FnOnce(&mut Engine) -> O,
 {
     let Engine {
         world,
@@ -532,5 +579,73 @@ impl<'a> Introspector for FocusedIntrospector<'a> {
 
     fn path(&self, location: Location) -> Option<&VirtualPath> {
         self.inner.path(location)
+    }
+}
+
+struct TrackedIntrospector<'a>(Tracked<'a, dyn Introspector + 'a>);
+
+impl<'a> Introspector for TrackedIntrospector<'a> {
+    fn query(&self, selector: &Selector) -> EcoVec<Content> {
+        self.0.query(selector)
+    }
+
+    fn query_first(&self, selector: &Selector) -> Option<Content> {
+        self.0.query_first(selector)
+    }
+
+    fn query_unique(&self, selector: &Selector) -> StrResult<Content> {
+        self.0.query_unique(selector)
+    }
+
+    fn query_label(&self, label: Label) -> StrResult<&Content> {
+        self.0.query_label(label)
+    }
+
+    fn query_labelled(&self) -> EcoVec<Content> {
+        self.0.query_labelled()
+    }
+
+    fn query_count_before(&self, selector: &Selector, end: Location) -> usize {
+        self.0.query_count_before(selector, end)
+    }
+
+    fn label_count(&self, label: Label) -> usize {
+        self.0.label_count(label)
+    }
+
+    fn locator(&self, key: u128, base: Location) -> Option<Location> {
+        self.0.locator(key, base)
+    }
+
+    fn pages(&self, location: Location) -> Option<NonZeroUsize> {
+        self.0.pages(location)
+    }
+
+    fn page(&self, location: Location) -> Option<NonZeroUsize> {
+        self.0.page(location)
+    }
+
+    fn position(&self, location: Location) -> Option<DocumentPosition> {
+        self.0.position(location)
+    }
+
+    fn page_numbering(&self, location: Location) -> Option<&Numbering> {
+        self.0.page_numbering(location)
+    }
+
+    fn page_supplement(&self, location: Location) -> Option<&Content> {
+        self.0.page_supplement(location)
+    }
+
+    fn anchor(&self, location: Location) -> Option<&EcoString> {
+        self.0.anchor(location)
+    }
+
+    fn document(&self, location: Location) -> Option<Location> {
+        self.0.document(location)
+    }
+
+    fn path(&self, location: Location) -> Option<&VirtualPath> {
+        self.0.path(location)
     }
 }

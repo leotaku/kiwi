@@ -341,12 +341,8 @@ fn create_paged_link_anchors(
     targets
         .iter()
         .filter_map(|location| {
-            document
-                .introspector()
-                .elements()
-                .get_by_loc(location)
-                .map(|content| (*location, content))
+            let content = document.introspector().elements().get_by_loc(location)?;
+            Some((*location, anchor_generator.identify(content.label())))
         })
-        .map(|(location, content)| (location, anchor_generator.identify(content.label())))
         .collect()
 }

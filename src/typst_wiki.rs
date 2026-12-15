@@ -130,16 +130,16 @@ fn export_document(
                         Some((*location, label.clone()))
                     })
                     .collect();
-                return typst_pdf::pdf_in_bundle(
-                    &paged_document,
+                typst_pdf::pdf_in_bundle(
+                    paged_document,
                     &Default::default(),
                     &anchors,
                     link_resolver.track(),
                 )
-                .map(Bytes::new);
+                .map(Bytes::new)
             }
             PagedFormat::Png => {
-                return typst_render::render(&paged_document.pages()[0], &Default::default())
+                typst_render::render(&paged_document.pages()[0], &Default::default())
                     .encode_png()
                     .map(Bytes::new)
                     .map_err(|err| {
@@ -150,7 +150,7 @@ fn export_document(
                             )
                             .with_hint(eco_format!("encoder returned: {err}"))
                         ]
-                    });
+                    })
             }
             PagedFormat::Svg => {
                 let anchors: Vec<_> = anchors
@@ -160,23 +160,21 @@ fn export_document(
                         Some((point, label.clone()))
                     })
                     .collect();
-                return Ok(Bytes::from_string(typst_svg::svg_in_bundle(
+                Ok(Bytes::from_string(typst_svg::svg_in_bundle(
                     &paged_document.pages()[0],
                     &Default::default(),
                     &anchors,
                     link_resolver.track(),
-                )));
+                )))
             }
         },
-        Document::Html(html_document) => {
-            return typst_html::html_in_bundle(
-                html_document.root(),
-                &Default::default(),
-                link_resolver.track(),
-            )
-            .map(Bytes::from_string);
-        }
-    };
+        Document::Html(html_document) => typst_html::html_in_bundle(
+            html_document.root(),
+            &Default::default(),
+            link_resolver.track(),
+        )
+        .map(Bytes::from_string),
+    }
 }
 
 pub struct WikiDocuments {
@@ -340,17 +338,15 @@ fn create_paged_link_anchors(
     targets: &[Location],
 ) -> FxHashMap<Location, EcoString> {
     let mut anchor_generator = AnchorGenerator::new(document.introspector().as_ref());
-    let anchors = targets
-        .into_iter()
+    targets
+        .iter()
         .filter_map(|location| {
             document
                 .introspector()
                 .elements()
-                .get_by_loc(&location)
+                .get_by_loc(location)
                 .map(|content| (*location, content))
         })
         .map(|(location, content)| (location, anchor_generator.identify(content.label())))
-        .collect();
-
-    anchors
+        .collect()
 }

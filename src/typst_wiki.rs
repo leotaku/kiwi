@@ -240,7 +240,6 @@ impl Output for WikiDocuments {
                         }
                     };
 
-                all_anchors.extend(anchors);
                 match &document {
                     Document::Paged(document, _) => introspector
                         .discover_elements(document.introspector().elements(), |_| {
@@ -255,6 +254,7 @@ impl Output for WikiDocuments {
                     path.into_inner(),
                     Spanned::new(document, document_elem.span()),
                 ));
+                all_anchors.extend(anchors);
             }
         }
 

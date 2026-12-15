@@ -20,7 +20,7 @@ use typst::{
 };
 use typst_macros::func;
 
-use crate::typst_wiki::GlobalQueryMarker;
+use crate::typst_introspect::GlobalQueryMarker;
 
 pub static HIDE_ASSET_RECIPE: LazyLock<Recipe> = LazyLock::new(|| {
     Recipe::new(

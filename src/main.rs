@@ -1,5 +1,6 @@
 mod errors;
 mod typst_addons;
+mod typst_introspect;
 mod typst_wiki;
 mod typst_world;
 

@@ -1,6 +1,7 @@
-use std::{collections::HashMap, num::NonZeroUsize};
+use std::num::NonZeroUsize;
 
 use comemo::{Track as _, Tracked, TrackedMut};
+use rustc_hash::FxHashMap;
 use typst::{
     diag::StrResult,
     ecow::{EcoString, EcoVec, eco_format},
@@ -46,7 +47,7 @@ pub struct GlobalQueryMarker;
 
 pub struct WikiIntrospector {
     pub elements: ElementIntrospector<Option<Location>>,
-    pub anchors: HashMap<Location, EcoString>,
+    pub anchors: FxHashMap<Location, EcoString>,
 }
 
 const EMPTY_STRING: &EcoString = &EcoString::inline("");

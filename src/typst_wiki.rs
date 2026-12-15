@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use comemo::{Track as _, Tracked};
 use rustc_hash::FxHashMap;
@@ -23,7 +23,7 @@ use typst::{
 use crate::typst_introspect::{TrackedIntrospector, WikiIntrospector, with_focused_engine};
 
 pub struct Wiki {
-    pub entries: HashMap<VirtualPath, Bytes>,
+    pub entries: FxHashMap<VirtualPath, Bytes>,
     pub introspector: Arc<WikiIntrospector>,
 }
 
@@ -76,13 +76,13 @@ pub fn export(world: &dyn World) -> Warned<SourceResult<Wiki>> {
 
 fn deduplicate_entries<T: std::cmp::PartialEq>(
     entries: Vec<(VirtualPath, Spanned<T>)>,
-) -> SourceResult<HashMap<VirtualPath, T>> {
-    let mut partitioned: HashMap<_, Vec<_>> = HashMap::new();
+) -> SourceResult<FxHashMap<VirtualPath, T>> {
+    let mut partitioned: FxHashMap<_, Vec<_>> = Default::default();
     for (path, spanned) in entries {
         partitioned.entry(path).or_default().push(spanned)
     }
 
-    let mut deduplicated = HashMap::new();
+    let mut deduplicated = FxHashMap::default();
     let mut all_errors = EcoVec::new();
     for (path, mut entries) in partitioned.drain() {
         let last_entry = entries.pop().unwrap_or_else(|| unreachable!());
@@ -117,7 +117,7 @@ pub enum Document {
 
 fn export_document(
     document: &Spanned<Document>,
-    anchors: &HashMap<Location, EcoString>,
+    anchors: &FxHashMap<Location, EcoString>,
     link_resolver: &LateLinkResolver,
 ) -> SourceResult<Bytes> {
     match &document.v {
@@ -224,7 +224,7 @@ impl Output for WikiDocuments {
         )?;
 
         let mut documents = Vec::new();
-        let mut all_anchors = HashMap::new();
+        let mut all_anchors = FxHashMap::default();
         let mut introspector = ElementIntrospectorBuilder::new();
 
         for (content, styles) in pairs {

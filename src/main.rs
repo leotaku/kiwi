@@ -294,7 +294,7 @@ fn generate_typst_index(
         .parent()
         .unwrap_or_else(|| std::path::Path::new(".."));
 
-    let paths = typst_addons::collect_index_paths(&*wiki.introspector)
+    let paths = typst_addons::collect_index_paths(wiki.introspector.as_ref())
         .into_iter()
         .filter_map(|path| path.realize(root_path).ok())
         .filter_map(|path| VirtualPath::virtualize(index_path_parent, &path).ok());

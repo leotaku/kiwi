@@ -260,7 +260,7 @@ where
     let mut stream = StandardStream::stderr(Default::default());
     let mut diagnostics = Vec::new();
 
-    let warned = typst_wiki::compile(world);
+    let warned = typst_wiki::export(world);
     diagnostics.extend(warned.warnings);
 
     let result = match warned.output {

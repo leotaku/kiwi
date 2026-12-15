@@ -29,7 +29,7 @@ pub struct Wiki {
 
 // TODO: what happens with deferred warnings here?
 
-pub fn compile(world: &dyn World) -> Warned<SourceResult<Wiki>> {
+pub fn export(world: &dyn World) -> Warned<SourceResult<Wiki>> {
     let compiled = typst::compile::<WikiDocuments>(world);
 
     compiled.map(|result| {
